@@ -10,7 +10,7 @@
     box: {},
     plan: "weekly",
     editing: false,
-    delivery: { method: "dash", payment: "account", name: "", email: "", hall: "", room: "", slot: "sun" },
+    delivery: { method: "dash", payment: "bison", pickupLoc: "campus-store", name: "", email: "", hall: "", room: "", slot: "sun" },
     subscription: null,
     orders: [],
     dasher: null,
@@ -55,11 +55,11 @@
     pickup: { sun: "12–8 PM", mon: "8 AM–6 PM" },
   };
   const PAYMENTS = {
+    bison: { label: "Use Bison Bucks", short: "Bison Bucks", note: "Paid from your Bison Bucks balance.", badge: "Fastest" },
     account: { label: "Charge to student account", short: "Student account", note: "Added to your Utah Tech student account bill." },
-    bison: { label: "Use Bison Bucks", short: "Bison Bucks", note: "Paid from your Bison Bucks balance." },
     card: { label: "Pay with card", short: "Card", note: "Debit or credit card." },
   };
-  const payLabel = (x) => (x?.payment === "card" ? `Card •••• ${x.cardLast4 || ""}` : PAYMENTS[x?.payment || "account"].short);
+  const payLabel = (x) => (x?.payment === "card" ? `Card •••• ${x.cardLast4 || ""}` : PAYMENTS[x?.payment || "bison"].short);
   const paidWith = (o) => o.payment === "bison" ? "Paid with Bison Bucks" : o.payment === "card" ? `Charged to card ending ${o.cardLast4}` : "Charged to your student account";
   // Card details live in memory only (never saved to the browser), and only the last 4 digits are kept on the order.
   const card = { number: "", exp: "", cvc: "", zip: "" };
@@ -134,16 +134,31 @@
   }
   const prepLabel = (meal) => (meal.minutes ? `${meal.minutes} min prep` : "Ready to eat");
   const categoryLabel = (meal) => CATEGORIES[meal.category];
+  // Rotating menu: 3-week cycle keyed to the Sunday drop date (week 0 = drop of Nov 15, 2026)
+  const ROTATION_WEEKS = 3;
+  const weekIndexFor = (date) => {
+    const days = Math.round((Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) - Date.UTC(2026, 10, 15)) / 864e5);
+    return ((Math.floor(days / 7) % ROTATION_WEEKS) + ROTATION_WEEKS) % ROTATION_WEEKS;
+  };
+  const currentWeek = () => weekIndexFor(nextDrop().drop);
+  const isAvailable = (m) => !m.rotating || m.week === currentWeek();
+  const specialsFor = (w) => MEALS.filter((m) => m.rotating && m.week === w);
+  const nextWeekDrop = () => { const d = new Date(nextDrop().drop); d.setDate(d.getDate() + 7); return d; };
+  const fmtShort = (d) => fmtDate(d, { month: "short", day: "numeric" });
+  const useBy = (m, drop) => { const d = new Date(drop); d.setDate(d.getDate() + m.keepsDays); return d; };
+  const storageShort = (m) => (m.storage === "fridge" ? "Fridge" : m.storage === "freezer" ? "Freezer" : "Shelf");
+  const pickupLoc = (x) => PICKUP_LOCATIONS.find((p) => p.id === x?.pickupLoc) || PICKUP_LOCATIONS[0];
+  const whereText = (x) => (isPickup(x) ? `Pickup at ${pickupLoc(x).name} (code ${x.code})` : `${esc(x.hall)}, room ${esc(x.room)}`);
   const STORAGE_TEXT = {
     fridge: (m) => `Keep in the fridge. Best within ${m.keepsDays} days.`,
     freezer: () => "Keep in the freezer. Good for 30 days.",
     pantry: (m) => `No fridge needed. Keep on your shelf${m.keepsDays >= 30 ? "." : `, best within ${m.keepsDays} days.`}`,
   };
 
-  function mealCard(meal) {
-    return `<article class="meal-card" data-meal="${meal.id}">
+  function mealCard(meal, opts = {}) {
+    return `<article class="meal-card ${opts.preview ? "preview" : ""}" data-meal="${meal.id}">
       <div style="position:relative" data-action="open-meal" data-id="${meal.id}">
-        <div class="badges">${tagBadges(meal)}</div>
+        <div class="badges">${meal.rotating ? `<span class="badge special">${opts.preview ? "Next week" : "This week only"}</span>` : ""}${tagBadges(meal)}</div>
         ${imgTag(meal)}
       </div>
       <div class="meal-body">
@@ -155,9 +170,14 @@
           <div class="meal-price">${money(meal.price)}</div>
         </div>
         <p class="meal-desc">${esc(meal.desc)}</p>
+        <div class="meal-stats">
+          <span title="Portion size">${esc(meal.portion)}</span>
+          <span>${meal.nutrition.cal} cal</span>
+          <span>${meal.nutrition.protein}g protein</span>
+        </div>
         <div class="meal-foot">
-          <span class="info">${methodLabel(meal)} · ${meal.nutrition.protein}g protein</span>
-          <span class="qty-slot" data-id="${meal.id}">${qtyControl(meal)}</span>
+          <span class="info">${methodLabel(meal)} · ${storageShort(meal)}${meal.storage === "fridge" ? ` ${meal.keepsDays} days` : ""}</span>
+          ${opts.preview ? `<span class="avail">Available ${fmtShort(nextWeekDrop())}</span>` : `<span class="qty-slot" data-id="${meal.id}">${qtyControl(meal)}</span>`}
         </div>
       </div>
     </article>`;
@@ -175,7 +195,7 @@
     return `<div class="box-bar ${n ? "show" : ""}" id="boxBar">
       <div class="meter">
         <strong>${n} of ${MAX_MEALS} meals · ${money(totalOf(state.box))}</strong>
-        <small>${n ? `Avg ${money(totalOf(state.box) / n)} per meal · free dorm delivery` : "Add meals to start your box"}</small>
+        <small>${n ? `Avg ${money(totalOf(state.box) / n)} per meal · $0 delivery · pay with Bison Bucks` : "Add meals to start your box"}</small>
         <div class="track"><div class="fill" style="width:${(n / MAX_MEALS) * 100}%"></div></div>
       </div>
       <a href="#/box" class="btn btn-primary btn-sm">${state.editing ? "Review changes" : "Review box"} →</a>
@@ -195,7 +215,8 @@
   // ---------------- Views ----------------
   function viewHome() {
     const hero = mealById("chicken-rice-bowl");
-    const list = ["overnight-oats", "chicken-wrap", "caesar-salad", "chicken-rice-bowl", "fajita-bowl", "apple-pb"].map(mealById);
+    const list = [...specialsFor(currentWeek()), ...["overnight-oats", "chicken-wrap", "chicken-rice-bowl", "apple-pb"].map(mealById)];
+    const availableCount = MEALS.filter(isAvailable).length;
     const { drop, cutoff } = nextDrop();
     return `
     <section class="hero">
@@ -242,13 +263,14 @@
             </div>
             <div class="num">02</div>
             <h3>It arrives packed</h3>
-            <p>Every kit comes pre-portioned in sealed, labeled bags inside a box with the Dorm Dash sticker on it, ready to drop straight into your mini fridge.</p>
+            <p>Every kit comes pre-portioned in a sealed bag. Each label shows the instructions, how to store it, and a use-by date, inside a box with the Dorm Dash sticker on it.</p>
           </div>
           <div class="step">
             ${stepPhoto("4604599", "Student courier biking with a delivery bag")}
             <div class="num">03</div>
             <h3>Pick it up or get it dashed</h3>
-            <p>Grab your box yourself at the campus store, or have a verified student dasher bring it right to your dorm at the start of the week. Both are free.</p>
+            <p>Grab your box at one of 3 campus pickup spots, or have a verified student dasher bring it to your dorm room. Both cost $0, with no service fees.</p>
+            <a href="#/delivery" class="link-light">See pickup spots and times →</a>
           </div>
           <div class="step">
             ${stepPhoto("5749087", "Student heating a meal in the microwave")}
@@ -264,16 +286,57 @@
     <section class="section">
       <div class="wrap">
         <div class="section-head">
-          <div><p class="eyebrow">This week's drop</p><h2 class="display">Good food. Tiny price.</h2></div>
-          <p>Pre-portioned, nutrient-dense, and made for dorm rooms. Meals start at $3, and every kit is under $6.</p>
+          <div><p class="eyebrow">This week's drop · Week of ${fmtShort(drop)}</p><h2 class="display">Good food. Tiny price.</h2></div>
+          <p>Pre-portioned, nutrient-dense, and made for dorm rooms. Meals start at $3, and every kit is under $6. Two new specials rotate in every week.</p>
         </div>
         <div class="meal-grid">${list.map(mealCard).join("")}</div>
-        <div style="text-align:center;margin-top:48px"><a href="#/menu" class="btn btn-dark">See the full menu (${MEALS.length} meals) →</a></div>
+        <div style="text-align:center;margin-top:48px"><a href="#/menu" class="btn btn-dark">See the full menu (${availableCount} kits this week) →</a></div>
       </div>
     </section>
 
+    ${deliverySection()}
+
     ${dasherBand()}
     ${boxBarHTML()}`;
+  }
+
+  function deliverySection() {
+    return `<section class="section delivery-info" id="delivery">
+      <div class="wrap">
+        <div class="section-head">
+          <div><p class="eyebrow">Pickup &amp; delivery</p><h2 class="display">No guessing. No hidden fees.</h2></div>
+          <p>Choose campus pickup or dorm delivery at checkout. Here's exactly where, when, and what it costs.</p>
+        </div>
+        <div class="deliv-grid">
+          <div class="panel">
+            <div class="deliv-top"><h3>Campus pickup</h3><span class="deliv-cost">$0.00</span></div>
+            <ul class="loc-list">
+              ${PICKUP_LOCATIONS.map((p) => `<li><strong>${esc(p.name)}</strong><span>${esc(p.spot)}</span><small>${esc(p.walk)}</small></li>`).join("")}
+            </ul>
+            <div class="deliv-times"><div><b>Sunday</b>${WINDOWS.pickup.sun}</div><div><b>Monday</b>${WINDOWS.pickup.mon}</div></div>
+            <p class="muted deliv-note">Your box is ready when the window opens. Show your pickup code.</p>
+          </div>
+          <div class="panel">
+            <div class="deliv-top"><h3>Dorm delivery</h3><span class="deliv-cost">$0.00</span></div>
+            <ul class="tick-list">
+              <li>Brought to your room door by a student dasher</li>
+              <li>Your dasher texts you when they're on the way</li>
+              <li>Packed in an insulated bag to keep it cold</li>
+            </ul>
+            <div class="deliv-times"><div><b>Sunday</b>${WINDOWS.dash.sun}</div><div><b>Monday</b>${WINDOWS.dash.mon}</div></div>
+            <p class="muted deliv-note">Order by Friday at 11:59 PM for that weekend's drop.</p>
+          </div>
+          <div class="panel">
+            <div class="deliv-top"><h3>What you pay</h3></div>
+            <div class="summary-row"><span>Your kits</span><span>Menu price</span></div>
+            <div class="summary-row"><span>Dorm delivery fee</span><span>${money(FEES.delivery)}</span></div>
+            <div class="summary-row"><span>Campus pickup</span><span>${money(FEES.pickup)}</span></div>
+            <div class="summary-row"><span>Service fee</span><span>${money(FEES.service)}</span></div>
+            <p class="note" style="margin-top:14px">Pay with <strong>Bison Bucks</strong>, your student account, or a card. What you see on the menu is what you pay.</p>
+          </div>
+        </div>
+      </div>
+    </section>`;
   }
 
   function dasherBand() {
@@ -293,11 +356,18 @@
   }
 
   function viewMenu() {
-    let list = MEALS.filter((m) => ui.category === "all" || m.category === ui.category);
-    if (ui.diet.has("veg")) list = list.filter((m) => m.tags.includes("Vegetarian"));
-    if (ui.diet.has("protein")) list = list.filter((m) => m.nutrition.protein >= 20);
-    if (ui.diet.has("budget")) list = list.filter((m) => m.price < 4);
-    if (ui.diet.has("nocook")) list = list.filter((m) => m.method !== "microwave");
+    const applyFilters = (arr) => {
+      let l = arr.filter((m) => ui.category === "all" || m.category === ui.category);
+      if (ui.diet.has("veg")) l = l.filter((m) => m.tags.includes("Vegetarian"));
+      if (ui.diet.has("protein")) l = l.filter((m) => m.nutrition.protein >= 20);
+      if (ui.diet.has("budget")) l = l.filter((m) => m.price < 4);
+      if (ui.diet.has("nocook")) l = l.filter((m) => m.method !== "microwave");
+      return l;
+    };
+    const week = currentWeek();
+    const specials = applyFilters(specialsFor(week));
+    const upcoming = specialsFor((week + 1) % ROTATION_WEEKS);
+    let list = applyFilters(MEALS.filter((m) => !m.rotating));
     if (ui.sort === "low") list = [...list].sort((a, b) => a.price - b.price);
     if (ui.sort === "protein") list = [...list].sort((a, b) => b.nutrition.protein - a.nutrition.protein);
     if (ui.sort === "fast") list = [...list].sort((a, b) => a.minutes - b.minutes);
@@ -308,7 +378,7 @@
     <section class="page-head wrap">
       <p class="eyebrow">${state.editing ? "Editing your weekly plan" : "Full menu"}</p>
       <h1 class="display">Pick up to ${MAX_MEALS} kits.</h1>
-      <p>Breakfast, lunch, dinner and snack kits. Every one is no-cook or microwave-only, comes with step-by-step instructions, and is ready in 10 minutes or less.</p>
+      <p>Breakfast, lunch, dinner and snack kits. Every one is no-cook or microwave-only, and lists its portion size, nutrition, ingredients, and prep time. Two specials rotate in every week.</p>
       <p class="muted" style="font-size:13px;font-weight:600;margin-top:10px">Concept menu: prices are suggestions, not verified costs. Nutrition is estimated.</p>
     </section>
     <section class="wrap" style="padding-bottom:140px">
@@ -327,12 +397,26 @@
           </select>
         </label>
       </div>
-      <div class="meal-grid">${list.length ? list.map(mealCard).join("") : `<div class="empty"><h3>No meals match those filters.</h3><button class="link-btn" data-action="clear-diet">Clear filters</button></div>`}</div>
+      ${specials.length ? `
+      <div class="rotation-head">
+        <div><p class="eyebrow">Rotating specials</p><h2>This week only · Week of ${fmtShort(nextDrop().drop)}</h2></div>
+        <p class="muted">New specials every week on a 3-week rotation.</p>
+      </div>
+      <div class="meal-grid specials-grid">${specials.map((m) => mealCard(m)).join("")}</div>
+      <h2 class="core-head">Every week</h2>` : ""}
+      <div class="meal-grid">${list.length ? list.map((m) => mealCard(m)).join("") : `<div class="empty"><h3>No meals match those filters.</h3><button class="link-btn" data-action="clear-diet">Clear filters</button></div>`}</div>
+      <div class="rotation-head next-week">
+        <div><p class="eyebrow">Coming next week</p><h2>Week of ${fmtShort(nextWeekDrop())}</h2></div>
+        <p class="muted">These replace this week's specials. Order them starting next Saturday.</p>
+      </div>
+      <div class="meal-grid">${upcoming.map((m) => mealCard(m, { preview: true })).join("")}</div>
     </section>
     ${boxBarHTML()}`;
   }
 
   function viewBox() {
+    const removed = Object.keys(state.box).filter((id) => !isAvailable(mealById(id)));
+    if (removed.length) { removed.forEach((id) => delete state.box[id]); save(); updateBoxCount(); }
     const items = Object.entries(state.box);
     const n = boxCount();
     if (!n) {
@@ -356,8 +440,9 @@
     return `
     <section class="page-head wrap">
       <p class="eyebrow">${state.editing ? "Edit weekly plan" : "My box"}</p>
-      <h1 class="display">${n} meal${n > 1 ? "s" : ""} for the week.</h1>
-      <p>${pickup ? "Ready for pickup" : "Arrives"} ${fmtDate(drop, { weekday: "long", month: "short", day: "numeric" })}, ${window}. Order by ${fmtDate(cutoff, { weekday: "long" })} 11:59 PM.</p>
+      <h1 class="display">${n} kit${n > 1 ? "s" : ""} for the week.</h1>
+      <p>${pickup ? `Ready at ${esc(pickupLoc(d).name)}` : "Arrives"} ${fmtDate(drop, { weekday: "long", month: "short", day: "numeric" })}, ${window}. Order by ${fmtDate(cutoff, { weekday: "long" })} 11:59 PM.</p>
+      ${removed.length ? `<p class="note" style="margin-top:14px">${removed.map((id) => esc(mealById(id).name)).join(", ")} rotated off the menu and ${removed.length === 1 ? "was" : "were"} removed from your box.</p>` : ""}
     </section>
     <section class="wrap split">
       <div>
@@ -370,7 +455,7 @@
             const m = mealById(id);
             return `<div class="line-item">
               ${imgTag(m)}
-              <div><h4>${esc(m.name)}</h4><small>${categoryLabel(m)} · ${prepLabel(m)} · ${m.storage === "fridge" ? `Fridge, eat within ${m.keepsDays} days` : m.storage === "freezer" ? "Freezer" : "Shelf"}</small></div>
+              <div><h4>${esc(m.name)}${m.rotating ? ` <span class="badge special sm">This week only</span>` : ""}</h4><small>${esc(m.portion)} · ${m.nutrition.cal} cal · ${prepLabel(m)}</small><small class="useby">${storageShort(m)} · Use by ${fmtShort(useBy(m, drop))}</small></div>
               <div class="right"><strong>${money(m.price * q)}</strong>
                 <div class="stepper"><button data-action="dec" data-id="${id}" aria-label="Remove one">−</button><span>${q}</span><button class="plus" data-action="inc" data-id="${id}" aria-label="Add one">+</button></div>
               </div>
@@ -380,7 +465,7 @@
 
         <div class="panel">
           <h2>Storage plan</h2>
-          <p class="muted" style="margin-top:-8px">Here's where everything goes when your box lands.</p>
+          <p class="muted" style="margin-top:-8px">Here's where everything goes when your box lands. Every bag is labeled with its use-by date.</p>
           <div class="storage">
             ${fridge ? `<div class="fr"><strong>${fridge}</strong><small>in the fridge. Eat sandwiches and salads first.</small></div>` : ""}
             ${freezer ? `<div class="fz"><strong>${freezer}</strong><small>in the freezer. Good for 30 days.</small></div>` : ""}
@@ -402,14 +487,19 @@
         <div class="panel">
           <h2>How do you want it?</h2>
           <div class="plan-toggle" role="radiogroup" aria-label="Pickup or delivery">
-            <button type="button" class="plan-opt ${!pickup ? "active" : ""}" data-action="method" data-value="dash" role="radio" aria-checked="${!pickup}"><strong>Get it dashed</strong><small>A student dasher brings it to your dorm room.</small></button>
-            <button type="button" class="plan-opt ${pickup ? "active" : ""}" data-action="method" data-value="pickup" role="radio" aria-checked="${pickup}"><strong>Pick it up</strong><small>Grab it at the campus store counter.</small></button>
+            <button type="button" class="plan-opt ${!pickup ? "active" : ""}" data-action="method" data-value="dash" role="radio" aria-checked="${!pickup}"><strong>Get it dashed · $0.00</strong><small>To your dorm room. Sun ${WINDOWS.dash.sun} or Mon ${WINDOWS.dash.mon}.</small></button>
+            <button type="button" class="plan-opt ${pickup ? "active" : ""}" data-action="method" data-value="pickup" role="radio" aria-checked="${pickup}"><strong>Pick it up · $0.00</strong><small>3 campus spots. Sun ${WINDOWS.pickup.sun} or Mon ${WINDOWS.pickup.mon}.</small></button>
           </div>
           <div class="form-grid" style="margin-top:20px">
             <div class="field"><label for="f-name">Full name</label><input id="f-name" name="name" value="${esc(d.name)}" autocomplete="name" required><span class="err"></span></div>
             <div class="field"><label for="f-email">School email</label><input id="f-email" name="email" type="email" value="${esc(d.email)}" placeholder="you@school.edu" autocomplete="email" required><span class="err"></span></div>
             ${pickup ? `
-            <div class="field full"><p class="note" style="margin:0">📍 Campus Store, pickup counter (main floor). Show your order code and grab your labeled bag. Bring a tote — fridge items should go cold within 2 hours.</p></div>` : `
+            <div class="field full"><span class="label">Pickup location</span>
+              <div class="loc-options" role="radiogroup" aria-label="Pickup location">
+                ${PICKUP_LOCATIONS.map((p) => `<label class="loc-opt"><input type="radio" name="pickupLoc" value="${p.id}" ${pickupLoc(d).id === p.id ? "checked" : ""}><span><strong>${esc(p.name)}</strong><small>${esc(p.spot)}</small></span></label>`).join("")}
+              </div>
+              <p class="muted" style="font-size:13px;font-weight:600;margin:4px 0 0">Show your pickup code. Bring a tote: fridge items should go cold within 2 hours.</p>
+            </div>` : `
             <div class="field"><label for="f-hall">Residence hall</label><select id="f-hall" name="hall" required><option value="">Choose your dorm</option>${hallOpts}</select><span class="err"></span></div>
             <div class="field"><label for="f-room">Room number</label><input id="f-room" name="room" value="${esc(d.room)}" placeholder="e.g. 214B" required><span class="err"></span></div>`}
             <div class="field full"><span class="label">${pickup ? "Pickup window" : "Delivery window"}</span>
@@ -417,21 +507,23 @@
                 <label class="check-pill"><input type="radio" name="slot" value="sun" ${d.slot === "sun" ? "checked" : ""}><span>${windowLabel(d.method, "sun")}</span></label>
                 <label class="check-pill"><input type="radio" name="slot" value="mon" ${d.slot === "mon" ? "checked" : ""}><span>${windowLabel(d.method, "mon")}</span></label>
               </div>
+              <p class="eta">${pickup ? `Ready at ${esc(pickupLoc(d).name)} as soon as your window opens: ${fmtDate(drop, { weekday: "long", month: "short", day: "numeric" })}, ${window}.` : `Estimated arrival: ${fmtDate(drop, { weekday: "long", month: "short", day: "numeric" })}, ${window}. Your dasher texts you when they're on the way.`}</p>
             </div>
           </div>
         </div>
 
         <div class="panel">
           <h2>Summary</h2>
-          <div class="summary-row"><span>${n} meals</span><span>${money(subtotal)}</span></div>
-          <div class="summary-row"><span>${pickup ? "Campus store pickup" : "Dorm delivery"}</span><span class="free">FREE</span></div>
-          <div class="summary-row"><span>Avg per meal</span><span>${money(subtotal / n)}</span></div>
+          <div class="summary-row"><span>${n} ${n === 1 ? "kit" : "kits"}</span><span>${money(subtotal)}</span></div>
+          <div class="summary-row"><span>${pickup ? `Campus pickup (${esc(pickupLoc(d).name)})` : "Dorm delivery fee"}</span><span class="free">${money(pickup ? FEES.pickup : FEES.delivery)}</span></div>
+          <div class="summary-row"><span>Service fee</span><span class="free">${money(FEES.service)}</span></div>
+          <div class="summary-row muted-row"><span>Avg per kit</span><span>${money(subtotal / n)}</span></div>
           <div class="summary-row total"><span>${state.editing || state.plan === "weekly" ? "Weekly total" : "Total"}</span><span>${money(subtotal)}</span></div>
           <h3 class="pay-title">Payment</h3>
           <div class="plan-toggle pay-toggle" role="radiogroup" aria-label="Payment method">
-            ${Object.entries(PAYMENTS).map(([k, p]) => `<button type="button" class="plan-opt ${(d.payment || "account") === k ? "active" : ""}" data-action="payment" data-value="${k}" role="radio" aria-checked="${(d.payment || "account") === k}"><strong>${p.label}</strong><small>${p.note}</small></button>`).join("")}
+            ${Object.entries(PAYMENTS).map(([k, p]) => `<button type="button" class="plan-opt ${k === "bison" ? "pay-bison" : ""} ${(d.payment || "bison") === k ? "active" : ""}" data-action="payment" data-value="${k}" role="radio" aria-checked="${(d.payment || "bison") === k}"><strong>${p.label}${p.badge ? ` <span class="pay-badge">${p.badge}</span>` : ""}</strong><small>${p.note}</small></button>`).join("")}
           </div>
-          ${(d.payment || "account") === "card" ? `
+          ${d.payment === "card" ? `
           <div class="card-fields form-grid">
             <div class="field full"><label for="c-num">Card number</label><input id="c-num" name="cardNumber" inputmode="numeric" autocomplete="cc-number" placeholder="1234 5678 9012 3456" value="${esc(card.number)}" data-format="card"><span class="err"></span></div>
             <div class="field"><label for="c-exp">Expiry</label><input id="c-exp" name="cardExp" inputmode="numeric" autocomplete="cc-exp" placeholder="MM/YY" value="${esc(card.exp)}" data-format="exp"><span class="err"></span></div>
@@ -457,9 +549,13 @@
       <h1 class="display">${o.type === "update" ? "Plan updated." : "You're set for the week."}</h1>
       <p class="paid-with">${money(o.total)} · ${paidWith(o)}</p>
       ${isPickup(o) ? `
-      <p class="muted" style="font-size:19px">${o.count} ${o.count === 1 ? "kit" : "kits"} will be ready at the <strong style="color:var(--ink)">Campus Store pickup counter</strong> on ${fmtDate(drop, { weekday: "long", month: "long", day: "numeric" })}, ${o.window}. Show this code at the counter:</p>
+      <p class="muted" style="font-size:19px">${o.count} ${o.count === 1 ? "kit" : "kits"} will be ready at <strong style="color:var(--ink)">${esc(pickupLoc(o).name)} (${esc(pickupLoc(o).spot.toLowerCase())})</strong> on ${fmtDate(drop, { weekday: "long", month: "long", day: "numeric" })}, ${o.window}. Show this code when you pick it up:</p>
       <div class="pickup-code">${o.code}</div>` : `
       <p class="muted" style="font-size:19px">${o.count} ${o.count === 1 ? "kit" : "kits"} heading to <strong style="color:var(--ink)">${esc(o.hall)}, room ${esc(o.room)}</strong> on ${fmtDate(drop, { weekday: "long", month: "long", day: "numeric" })}, ${o.window}. We'll text you when your dasher is on the way.</p>`}
+      <div class="label-table">
+        <h3>What's on your labels</h3>
+        ${Object.entries(o.items).map(([id, q]) => { const m = mealById(id); return `<div class="history-row"><div>${esc(m.name)} ×${q}<small>${esc(m.portion)} · ${storageShort(m)} · ${prepLabel(m)}</small></div><span>Use by ${fmtShort(useBy(m, drop))}</span></div>`; }).join("")}
+      </div>
       <figure class="sticker-preview">
         <img src="images/box-sticker.png" alt="The Dorm Dash sticker on your box">
         <figcaption>Look for this sticker on your box. Order ${o.id} is written on the "Meal Kit" line.</figcaption>
@@ -498,7 +594,7 @@
     let main = "";
     if (sub) {
       const { drop, cutoff, window } = nextDrop(sub.slot, sub.method);
-      const where = isPickup(sub) ? `Campus store pickup (code ${sub.code})` : `${esc(sub.hall)}, room ${esc(sub.room)}`;
+      const where = whereText(sub);
       const status = sub.status === "paused" ? "paused" : sub.skipNext ? "skipped" : "active";
       const statusText = { active: "Active", paused: "Paused", skipped: "Skipping next week" }[status];
       const n = countOf(sub.items);
@@ -507,7 +603,7 @@
         <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:center">
           <h2 style="margin:0">Weekly plan</h2><span class="pill-status ${status}">${statusText}</span>
         </div>
-        <p class="muted" style="font-weight:600">${n} meals · ${money(totalOf(sub.items))}/week · ${payLabel(sub)} · ${where} · ${windowLabel(sub.method, sub.slot)}</p>
+        <p class="muted" style="font-weight:600">${n} ${n === 1 ? "kit" : "kits"} · ${money(totalOf(sub.items))}/week · ${payLabel(sub)} · ${where} · ${windowLabel(sub.method, sub.slot)}</p>
         ${status === "active" ? `
           <h3 style="margin:24px 0 0;font-size:20px">${isPickup(sub) ? "Next pickup" : "Next drop"}: ${fmtDate(drop, { weekday: "long", month: "short", day: "numeric" })}, ${window}</h3>
           <p class="muted" style="margin:4px 0 0;font-weight:600">Changes lock ${fmtDate(cutoff, { weekday: "long" })} at 11:59 PM.</p>
@@ -526,14 +622,14 @@
         <h2>In your weekly box</h2>
         ${Object.entries(sub.items).map(([id, q]) => {
           const m = mealById(id);
-          return `<div class="line-item">${imgTag(m)}<div><h4>${esc(m.name)}</h4><small>${categoryLabel(m)} · ${prepLabel(m)}</small></div>
+          return `<div class="line-item">${imgTag(m)}<div><h4>${esc(m.name)}</h4><small>${esc(m.portion)} · ${prepLabel(m)}</small><small class="useby">${storageShort(m)} · Use by ${fmtShort(useBy(m, drop))}${!isAvailable(m) ? " · Rotated off: swaps for this week's special" : ""}</small></div>
             <div class="right"><strong>×${q}</strong><button class="link-btn" data-action="open-meal" data-id="${id}" style="font-size:13px">Instructions</button></div></div>`;
         }).join("")}
       </div>`;
     } else if (lastOnce) {
       main = `<div class="panel">
         <h2>Order ${lastOnce.id}</h2>
-        <p class="muted" style="font-weight:600">${lastOnce.count} meals · ${isPickup(lastOnce) ? `Campus store pickup (code ${lastOnce.code})` : `${esc(lastOnce.hall)}, room ${esc(lastOnce.room)}`} · ${fmtDate(new Date(lastOnce.deliveryDate), { weekday: "long", month: "short", day: "numeric" })}, ${lastOnce.window}</p>
+        <p class="muted" style="font-weight:600">${lastOnce.count} meals · ${whereText(lastOnce)} · ${fmtDate(new Date(lastOnce.deliveryDate), { weekday: "long", month: "short", day: "numeric" })}, ${lastOnce.window}</p>
         ${tracker(lastOnce.stage || 0, lastOnce.method)}
         ${(lastOnce.stage || 0) < 3 ? `<button class="link-btn" data-action="advance" data-target="${lastOnce.id}" style="font-size:13px">Demo: simulate next delivery step</button>` : `<p class="note">${isPickup(lastOnce) ? "Picked up" : "Delivered"}! Fridge kits first. Each bag has its instructions on the back.</p>`}
         <div class="actions"><a class="btn btn-primary btn-sm" href="#/menu">Make it weekly →</a></div>
@@ -715,27 +811,42 @@
   function openMeal(id) {
     const m = mealById(id);
     const q = state.box[id] || 0;
+    const avail = isAvailable(m);
+    const { drop } = nextDrop();
     $("#modalBody").innerHTML = `<div class="detail">
       <div style="position:relative">${imgTag(m)}<div class="badges" style="position:absolute;top:18px;left:18px;display:flex;gap:8px">${tagBadges(m)}</div></div>
       <div class="detail-body">
         <div class="meal-meta">${categoryLabel(m)} · ${methodLabel(m)} · ${prepLabel(m)}</div>
         <h2 id="modalTitle">${esc(m.name)}</h2>
         <p class="muted" style="margin:0">${esc(m.desc)}</p>
-        <h4 style="margin-top:22px">Estimated nutrition</h4>
+        <div class="facts">
+          <div><small>Portion</small><strong>${esc(m.portion)}</strong></div>
+          <div><small>Prep time</small><strong>${m.minutes ? `${m.minutes} min` : "None"}</strong></div>
+          <div><small>Method</small><strong>${methodLabel(m)}</strong></div>
+        </div>
+        <h4 style="margin-top:22px">Estimated nutrition (per portion)</h4>
         <div class="nutri" style="margin-top:0">
           <div><strong>${m.nutrition.cal}</strong><small>calories</small></div>
           <div><strong>${m.nutrition.protein}g</strong><small>protein</small></div>
           <div><strong>${m.nutrition.carbs}g</strong><small>carbs</small></div>
           <div><strong>${m.nutrition.fat}g</strong><small>fat</small></div>
         </div>
-        <p class="note">${STORAGE_TEXT[m.storage](m)}</p>
         <h4>In the kit (pre-portioned)</h4>
         <ul>${m.ingredients.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>
         <h4>${m.minutes ? "Instructions" : "How to eat it"}</h4>
         <ol>${m.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>
+        <h4>On the package label</h4>
+        <div class="pkg-label">
+          <div class="pkg-head"><span>DORM DASH</span><span>KIT LABEL</span></div>
+          <strong class="pkg-name">${esc(m.name)}</strong>
+          <div class="pkg-row"><span>Portion</span><span>${esc(m.portion)} · ${m.nutrition.cal} cal</span></div>
+          <div class="pkg-row"><span>Storage</span><span>${STORAGE_TEXT[m.storage](m)}</span></div>
+          <div class="pkg-row"><span>Use by</span><span>${avail ? fmtDate(useBy(m, drop), { weekday: "short", month: "short", day: "numeric" }) : `${m.keepsDays} days after delivery`}</span></div>
+          <div class="pkg-row"><span>Prep</span><span>${methodLabel(m)} · ${prepLabel(m)} · steps printed on the back</span></div>
+        </div>
         <div class="detail-actions">
           <span class="meal-price">${money(m.price)}</span>
-          <button class="btn btn-primary" data-action="modal-add" data-id="${id}">${q ? `In box (${q}) · Add another` : "Add to box"}</button>
+          ${avail ? `<button class="btn btn-primary" data-action="modal-add" data-id="${id}">${q ? `In box (${q}) · Add another` : "Add to box"}</button>` : `<button class="btn btn-light" disabled>Available ${fmtShort(nextWeekDrop())}</button>`}
         </div>
       </div>
     </div>`;
@@ -805,7 +916,7 @@
   }
 
   // ---------------- Router ----------------
-  const routes = { "": viewHome, how: viewHome, menu: viewMenu, box: viewBox, confirmed: viewConfirmed, plan: viewPlan, dash: viewDash, login: viewLogin };
+  const routes = { "": viewHome, how: viewHome, delivery: viewHome, menu: viewMenu, box: viewBox, confirmed: viewConfirmed, plan: viewPlan, dash: viewDash, login: viewLogin };
 
   function render() {
     const path = (location.hash.replace(/^#\/?/, "").split("?")[0]) || "";
@@ -816,8 +927,8 @@
     updateAuth();
     document.querySelectorAll(".main-nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === path));
     updateBoxCount();
-    if (path === "how") {
-      requestAnimationFrame(() => $("#how")?.scrollIntoView({ behavior: "smooth" }));
+    if (path === "how" || path === "delivery") {
+      requestAnimationFrame(() => $("#" + path)?.scrollIntoView({ behavior: "smooth" }));
     }
   }
 
@@ -826,7 +937,7 @@
     else location.hash = "/" + path;
   }
 
-  window.addEventListener("hashchange", () => { closeModal(); render(); if (!location.hash.includes("how")) window.scrollTo(0, 0); });
+  window.addEventListener("hashchange", () => { closeModal(); render(); if (!/how|delivery/.test(location.hash)) window.scrollTo(0, 0); });
   window.addEventListener("scroll", () => $(".site-header").classList.toggle("scrolled", window.scrollY > 10), { passive: true });
 
   // ---------------- Events ----------------
@@ -930,6 +1041,9 @@
 
   document.addEventListener("change", (e) => {
     if (e.target.dataset.action === "sort") { ui.sort = e.target.value; render(); }
+    if (e.target.name === "pickupLoc" || e.target.name === "slot") {
+      const y = window.scrollY; captureCheckout(); save(); render(); window.scrollTo(0, y);
+    }
   });
   document.addEventListener("input", (e) => {
     const fmt = e.target.dataset?.format;
@@ -964,6 +1078,7 @@
     });
     if (fd.has("hall")) state.delivery.hall = fd.get("hall") || "";
     if (fd.has("room")) state.delivery.room = (fd.get("room") || "").trim();
+    if (fd.has("pickupLoc")) state.delivery.pickupLoc = fd.get("pickupLoc");
     if (fd.has("cardNumber")) Object.assign(card, { number: fd.get("cardNumber") || "", exp: fd.get("cardExp") || "", cvc: fd.get("cardCvc") || "", zip: fd.get("cardZip") || "" });
   }
 
@@ -1030,13 +1145,13 @@
       const order = {
         id: "DD-" + Math.floor(1000 + Math.random() * 9000),
         placedAt: Date.now(), items, count: countOf(items), total: totalOf(items),
-        deliveryDate: drop.toISOString(), window, hall: d.hall, room: d.room, type, stage: 0, method, code, payment: d.payment || "account", cardLast4: d.payment === "card" ? digits(card.number).slice(-4) : undefined,
+        deliveryDate: drop.toISOString(), window, hall: d.hall, room: d.room, type, stage: 0, method, code, pickupLoc: d.pickupLoc || "campus-store", payment: d.payment || "bison", cardLast4: d.payment === "card" ? digits(card.number).slice(-4) : undefined,
       };
       state.orders.unshift(order);
       if (type === "weekly" || type === "update") {
         state.subscription = {
           ...(state.subscription || { status: "active", skipNext: false, startedAt: Date.now(), stage: 0 }),
-          items, hall: d.hall, room: d.room, slot: d.slot, method, code, payment: d.payment || "account", cardLast4: d.payment === "card" ? digits(card.number).slice(-4) : undefined,
+          items, hall: d.hall, room: d.room, slot: d.slot, method, code, pickupLoc: d.pickupLoc || "campus-store", payment: d.payment || "bison", cardLast4: d.payment === "card" ? digits(card.number).slice(-4) : undefined,
         };
       }
       state.box = {}; state.editing = false; state.lastOrderId = order.id;
